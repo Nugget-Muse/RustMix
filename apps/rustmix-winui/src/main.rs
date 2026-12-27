@@ -10716,10 +10716,11 @@ impl Application for RustMixApp {
                 }
             }
             AppMsg::TrayMenu(key) => {
-                if key == Key::from("open") {
-                    context.show_window("main");
-                } else if key == Key::from("quick") {
-                    context.show_window("tray_flyout");
+                if key == Key::from("restart") {
+                    self.flush_config_now();
+                    if spawn_restart_self() {
+                        context.exit();
+                    }
                 } else if key == Key::from("quit") {
                     self.flush_config_now();
                     context.exit();
@@ -10802,9 +10803,13 @@ impl Application for RustMixApp {
     }
 
     fn view(&self, _input: &(), context: &ApplicationViewContext<Self>) -> ApplicationView {
-        let (accent_rgb, minimize_to_tray) = {
+        let (accent_rgb, minimize_to_tray, lang) = {
             let shared = self.shared.borrow();
-            (shared.config.accent_rgb, shared.config.minimize_to_tray)
+            (
+                shared.config.accent_rgb,
+                shared.config.minimize_to_tray,
+                shared.config.language,
+            )
         };
         let win_input = SharedWindowInput {
             shared: Rc::clone(&self.shared),
@@ -10819,10 +10824,8 @@ impl Application for RustMixApp {
         if minimize_to_tray && let Some(icon_path) = ensure_accent_ico(accent_rgb) {
             let menu = Menu::new(
                 [
-                    MenuItem::item("open", "Open RustMix"),
-                    MenuItem::item("quick", "Quick mixer"),
-                    MenuItem::separator("sep"),
-                    MenuItem::item("quit", "Quit"),
+                    MenuItem::item("restart", lang.tr("Restart RustMix", "Reiniciar RustMix")),
+                    MenuItem::item("quit", lang.tr("Quit", "Salir")),
                 ],
                 context.callback(AppMsg::TrayMenu),
             );
@@ -10873,6 +10876,26 @@ fn clear_config_dirty() {
     });
 }
 
+fn spawn_restart_self() -> bool {
+    let Ok(exe) = std::env::current_exe() else {
+        log_line("Restart failed: could not resolve current executable path");
+        return false;
+    };
+    match std::process::Command::new(&exe).arg("--restart").spawn() {
+        Ok(_) => {
+            log_line("Restart requested: spawned replacement RustMix instance");
+            true
+        }
+        Err(err) => {
+            log_line(&format!(
+                "Restart failed: could not spawn {}: {err}",
+                exe.display()
+            ));
+            false
+        }
+    }
+}
+
 #[cfg(target_os = "windows")]
 #[allow(unsafe_code)]
 mod single_instance {
@@ -10880,6 +10903,7 @@ mod single_instance {
     use std::ffi::c_void;
     use std::ptr;
     use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
 
     type Handle = *mut c_void;
     const ERROR_ALREADY_EXISTS: u32 = 183;
@@ -10923,16 +10947,36 @@ mod single_instance {
     /// Acquires the per-session single-instance mutex.
     /// Returns `None` if another instance is already running (and signals it to focus).
     pub fn acquire_or_signal() -> Option<SingleInstanceGuard> {
+        try_acquire(true)
+    }
+
+    /// Waits for an exiting instance to release the mutex during `--restart`.
+    pub fn wait_and_acquire(max_wait: Duration) -> Option<SingleInstanceGuard> {
+        let deadline = Instant::now() + max_wait;
+        loop {
+            if let Some(guard) = try_acquire(false) {
+                return Some(guard);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(80));
+        }
+    }
+
+    fn try_acquire(signal_existing: bool) -> Option<SingleInstanceGuard> {
         let mutex_name = wide("Local\\RustMix.SingleInstance");
         let event_name = wide("Local\\RustMix.ShowMainWindow");
 
         let mutex = unsafe { CreateMutexW(ptr::null(), 1, mutex_name.as_ptr()) };
         if !mutex.is_null() && unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
             unsafe {
-                let ev = OpenEventW(EVENT_MODIFY_STATE, 0, event_name.as_ptr());
-                if !ev.is_null() {
-                    SetEvent(ev);
-                    CloseHandle(ev);
+                if signal_existing {
+                    let ev = OpenEventW(EVENT_MODIFY_STATE, 0, event_name.as_ptr());
+                    if !ev.is_null() {
+                        SetEvent(ev);
+                        CloseHandle(ev);
+                    }
                 }
                 CloseHandle(mutex);
             }
@@ -11023,7 +11067,13 @@ fn register_app_poll_timer(_sender: LocalSender<AppMsg>) {}
 fn main() {
     #[cfg(target_os = "windows")]
     let _single_instance = {
-        let Some(guard) = single_instance::acquire_or_signal() else {
+        let restarting = std::env::args().any(|arg| arg == "--restart");
+        let guard = if restarting {
+            single_instance::wait_and_acquire(Duration::from_secs(6))
+        } else {
+            single_instance::acquire_or_signal()
+        };
+        let Some(guard) = guard else {
             log_line("Second instance detected; signaled existing RustMix instance and exited");
             return;
         };
