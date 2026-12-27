@@ -1582,8 +1582,26 @@ impl RustMixWinUi {
 
     #[allow(clippy::too_many_lines)]
     fn build_mixer_page(&self, ctx: &ViewContext<Self>) -> View {
-        let playback_names = &self.cached_playback_names;
-        let capture_names = &self.cached_capture_names;
+        let live_playback_names: Vec<String> = self
+            .devices
+            .iter()
+            .map(|d| compact_device_name(&d.name).to_string())
+            .collect();
+        let live_capture_names: Vec<String> = self
+            .capture_devices
+            .iter()
+            .map(|d| compact_device_name(&d.name).to_string())
+            .collect();
+        let playback_names = if !live_playback_names.is_empty() {
+            &live_playback_names
+        } else {
+            &self.cached_playback_names
+        };
+        let capture_names = if !live_capture_names.is_empty() {
+            &live_capture_names
+        } else {
+            &self.cached_capture_names
+        };
 
         let accent = self.accent_color();
         let col_count = self.channels.len().max(1);
@@ -3848,7 +3866,7 @@ impl RustMixWinUi {
     }
 
     fn build_tour_overlay(&self, step: usize, ctx: &ViewContext<Self>) -> View {
-        const TOTAL: usize = 6;
+        const TOTAL: usize = 7;
         let accent = self.accent_color();
         let is_dark = self.config.effective_theme() != ThemeMode::Light;
         let card_bg = if is_dark {
@@ -3911,49 +3929,56 @@ impl RustMixWinUi {
                 lang.tr("Refresh & virtual devices", "Actualizar y dispositivos virtuales"),
                 if self.config.show_debug_status {
                     lang.tr(
-                        "RustMix attaches 5 virtual endpoints (Game, Chat, Media, Aux, Mic) while running. This status bar and Refresh button confirm they are live.",
-                        "RustMix conecta 5 dispositivos virtuales (Game, Chat, Media, Aux, Mic) mientras está abierto. Esta barra y Actualizar confirman que están activos.",
+                        "RustMix attaches 5 virtual endpoints (Game, Chat, Media, Aux, Mic) while running. This status bar & Refresh confirm they are live.",
+                        "RustMix conecta 5 dispositivos virtuales (Game, Chat, Media, Aux, Mic). Esta barra y Actualizar confirman que están activos.",
                     )
                 } else {
                     lang.tr(
-                        "RustMix automatically attaches 5 virtual endpoints (Game, Chat, Media, Aux, Mic) while running. Click Refresh anytime to rescan audio devices.",
-                        "RustMix conecta automáticamente 5 dispositivos virtuales (Game, Chat, Media, Aux, Mic). Pulsa Actualizar cuando quieras reescanear dispositivos.",
+                        "5 virtual devices (Game, Chat, Media, Aux, Mic) attach automatically while RustMix runs. Click Refresh anytime to rescan.",
+                        "5 dispositivos virtuales (Game, Chat, Media, Aux, Mic) se conectan automáticamente. Pulsa Actualizar para reescanear.",
                     )
                 },
             ),
             1 => (
-                lang.tr("Pick your default & real devices", "Elige tus dispositivos reales"),
+                lang.tr("Set defaults & Discord setup", "Predeterminados y Discord"),
                 lang.tr(
-                    "Choose your physical output from the Device dropdown (excluded devices stay hidden). Click Configure… at the bottom to open Device Manager.",
-                    "Elige tu salida física en el selector Dispositivo (los excluidos se ocultan). Pulsa Configurar… abajo para abrir el Gestor de dispositivos.",
+                    "Set Windows default Output → RustMix - Game and Input → RustMix - Mic (or click Auto-set). In Discord: Input → RustMix - Mic, Output → RustMix - Chat.",
+                    "Pon Salida predeterminada → RustMix - Game y Entrada → RustMix - Mic (o pulsa Auto-configurar). En Discord: Entrada → RustMix - Mic, Salida → RustMix - Chat.",
                 ),
             ),
             2 => (
-                lang.tr("Route apps by dragging", "Arrastra apps entre canales"),
+                lang.tr("Pick your output device", "Elige tu dispositivo de salida"),
                 lang.tr(
-                    "Grab any active app chip (Spotify, Discord, games) and drag it onto Game, Chat, Media, or Aux. Each channel applies its own volume, mute & EQ.",
-                    "Arrastra cualquier app activa (Spotify, Discord, juegos) hacia Game, Chat, Media o Aux. Cada canal aplica su propio volumen, mute y EQ.",
+                    "Choose your physical headphones or speakers in the Device dropdown (excluded devices stay hidden). Use Configure… to open Device Manager.",
+                    "Elige tus auriculares o altavoces físicos en el selector Dispositivo (los excluidos se ocultan). Pulsa Configurar… para abrir el Gestor de dispositivos.",
                 ),
             ),
             3 => (
-                lang.tr("Shape sound with live EQ", "Ajusta el sonido con EQ en vivo"),
+                lang.tr("Route apps by dragging", "Arrastra apps entre canales"),
                 lang.tr(
-                    "Drag the 5 curve points directly or pick a preset while listening. Below the EQ, toggle Spatial audio, Volume boost, and Smart volume live.",
-                    "Arrastra los 5 puntos de la curva o elige un preset mientras escuchas. Debajo puedes activar Audio espacial, Boost y Smart volume.",
+                    "Drag any active app chip (Spotify, Discord, games) onto Game, Chat, Media, or Aux. Each channel applies its own volume, mute & EQ.",
+                    "Arrastra cualquier app activa (Spotify, Discord, juegos) hacia Game, Chat, Media o Aux. Cada canal aplica su propio volumen, mute y EQ.",
                 ),
             ),
             4 => (
+                lang.tr("Shape sound with live EQ", "Ajusta el sonido con EQ en vivo"),
+                lang.tr(
+                    "Drag the 5 curve points or pick a preset while listening. Below the EQ, toggle Spatial audio, Volume boost, and Smart volume live.",
+                    "Arrastra los 5 puntos de la curva o elige un preset mientras escuchas. Debajo puedes activar Audio espacial, Boost y Smart volume.",
+                ),
+            ),
+            5 => (
                 lang.tr("Tune your Microphone DSP", "Ajusta el DSP de tu micrófono"),
                 lang.tr(
-                    "Adjust AI Noise cancellation, Noise gate, and Compressor thresholds live while the tour stays open.",
-                    "Ajusta la cancelación de ruido IA, la puerta de ruido y el compresor en vivo mientras el tutorial sigue abierto.",
+                    "Adjust AI Noise cancellation, Noise gate, and Compressor thresholds live while the guide stays open.",
+                    "Ajusta la cancelación de ruido IA, la puerta de ruido y el compresor en vivo mientras la guía sigue abierta.",
                 ),
             ),
             _ => (
                 lang.tr("Settings, Devices & Updates", "Ajustes, Dispositivos y Actualizaciones"),
                 lang.tr(
-                    "Open Application (theme, material, accent, language), System (updates, startup, tray), or Devices (Device Manager priority & fallback). When an update is ready, ↓ Update replaces Guide in the sidebar.",
-                    "Abre Aplicación (tema, material, acento, idioma), Sistema (actualizaciones, inicio, bandeja) o Dispositivos (prioridad y respaldo). Cuando hay actualización, ↓ Actualizar sustituye a Guía.",
+                    "Application (theme, material, accent, language), System (updates, startup, tray), or Devices (Device Manager priority & fallback). When an update is ready, ↓ Update replaces Guide.",
+                    "Aplicación (tema, material, acento, idioma), Sistema (actualizaciones, inicio, bandeja) o Dispositivos (prioridad y respaldo). Cuando hay actualización, ↓ Actualizar sustituye a Guía.",
                 ),
             ),
         };
@@ -4059,11 +4084,9 @@ impl RustMixWinUi {
             );
         }
 
-        // Anchor the step card directly NEXT to the spotlight target (right -> left -> below -> above).
-        let card_w: f64 = 372.0;
-        let est_card_h: f64 = 208.0;
-        let (card_left, card_top) =
-            tour_card_position(sx_c, sy_c, sr, sb, win_w, win_h, card_w, est_card_h);
+        // Sleek compact horizontal card placed strictly in open space so NO controls are obscured.
+        let (card_left, card_top, card_w) =
+            tour_card_placement(step, sidebar_w, win_w, win_h, sx_c, sy_c, sr, sb);
 
         let step_label = match lang {
             AppLanguage::Spanish => format!("Paso {} de {TOTAL}", step + 1),
@@ -4074,14 +4097,14 @@ impl RustMixWinUi {
             .width(card_w)
             .background(card_bg)
             .border_brush(Color {
-                a: 180,
+                a: 190,
                 r: accent.r,
                 g: accent.g,
                 b: accent.b,
             })
             .border_thickness(1.0)
             .corner_radius(10.0)
-            .padding(14.0)
+            .padding(windows_reactor::Thickness::new(14.0, 10.0, 14.0, 10.0))
             .pointer_cursor(InputSystemCursorShape::Arrow)
             .margin(windows_reactor::Thickness::new(
                 card_left, card_top, 0.0, 0.0,
@@ -4089,79 +4112,84 @@ impl RustMixWinUi {
             .horizontal_alignment(HorizontalAlignment::Left)
             .vertical_alignment(VerticalAlignment::Top)
             .content(
-                StackPanel::new().spacing(10.0).children((
-                    Grid::new()
-                        .columns([GridLength::Star(1.0), GridLength::Auto])
-                        .children((
-                            TextBlock::new()
-                                .text(step_label)
-                                .font_size(11.5)
-                                .foreground(accent)
-                                .grid_column(0),
-                            StackPanel::new()
-                                .orientation(Orientation::Horizontal)
-                                .spacing(5.0)
-                                .vertical_alignment(VerticalAlignment::Center)
-                                .grid_column(1)
-                                .children(dots),
-                        )),
-                    TextBlock::new()
-                        .text(title)
-                        .font_size(15.5)
-                        .foreground(text_fg),
-                    TextBlock::new()
-                        .text(body)
-                        .font_size(12.5)
-                        .foreground(muted_fg)
-                        .text_wrapping(TextWrapping::Wrap),
-                    Grid::new()
-                        .columns([GridLength::Auto, GridLength::Star(1.0), GridLength::Auto])
-                        .column_spacing(8.0)
-                        .children((
-                            StackPanel::new()
-                                .orientation(Orientation::Horizontal)
-                                .spacing(8.0)
-                                .grid_column(0)
-                                .children(left_actions),
-                            StackPanel::new()
-                                .orientation(Orientation::Horizontal)
-                                .spacing(8.0)
-                                .grid_column(2)
-                                .children((
-                                    Button::new()
-                                        .content(lang.tr("Back", "Atrás"))
-                                        .is_enabled(step > 0)
-                                        .on_click(ctx.message(Msg::TourBack)),
-                                    Border::new()
-                                        .background(accent)
-                                        .corner_radius(6.0)
-                                        .padding(windows_reactor::Thickness::new(
-                                            12.0, 6.0, 12.0, 6.0,
-                                        ))
-                                        .pointer_cursor(InputSystemCursorShape::Arrow)
-                                        .on_pointer_pressed(
-                                            ctx.callback(|_: PointerEventInfo| Msg::TourNext),
-                                        )
-                                        .content(
-                                            TextBlock::new()
-                                                .text(if step + 1 == TOTAL {
-                                                    lang.tr("Finish", "Finalizar")
-                                                } else {
-                                                    lang.tr("Next", "Siguiente")
-                                                })
-                                                .font_size(12.5)
-                                                .foreground(Color {
-                                                    a: 255,
-                                                    r: 18,
-                                                    g: 18,
-                                                    b: 22,
-                                                })
-                                                .horizontal_alignment(HorizontalAlignment::Center)
-                                                .vertical_alignment(VerticalAlignment::Center),
-                                        ),
-                                )),
-                        )),
-                )),
+                Grid::new()
+                    .columns([GridLength::Star(1.0), GridLength::Auto])
+                    .column_spacing(16.0)
+                    .vertical_alignment(VerticalAlignment::Center)
+                    .children((
+                        StackPanel::new()
+                            .spacing(4.0)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .grid_column(0)
+                            .children((
+                                StackPanel::new()
+                                    .orientation(Orientation::Horizontal)
+                                    .spacing(10.0)
+                                    .vertical_alignment(VerticalAlignment::Center)
+                                    .children((
+                                        TextBlock::new()
+                                            .text(step_label)
+                                            .font_size(11.5)
+                                            .foreground(accent)
+                                            .vertical_alignment(VerticalAlignment::Center),
+                                        StackPanel::new()
+                                            .orientation(Orientation::Horizontal)
+                                            .spacing(5.0)
+                                            .vertical_alignment(VerticalAlignment::Center)
+                                            .children(dots),
+                                        TextBlock::new()
+                                            .text(title)
+                                            .font_size(14.0)
+                                            .foreground(text_fg)
+                                            .vertical_alignment(VerticalAlignment::Center),
+                                    )),
+                                TextBlock::new()
+                                    .text(body)
+                                    .font_size(12.0)
+                                    .foreground(muted_fg)
+                                    .text_wrapping(TextWrapping::Wrap),
+                            )),
+                        StackPanel::new()
+                            .orientation(Orientation::Horizontal)
+                            .spacing(8.0)
+                            .vertical_alignment(VerticalAlignment::Center)
+                            .grid_column(1)
+                            .children((
+                                StackPanel::new()
+                                    .orientation(Orientation::Horizontal)
+                                    .spacing(8.0)
+                                    .children(left_actions),
+                                Button::new()
+                                    .content(lang.tr("Back", "Atrás"))
+                                    .is_enabled(step > 0)
+                                    .on_click(ctx.message(Msg::TourBack)),
+                                Border::new()
+                                    .background(accent)
+                                    .corner_radius(6.0)
+                                    .padding(windows_reactor::Thickness::new(12.0, 6.0, 12.0, 6.0))
+                                    .pointer_cursor(InputSystemCursorShape::Arrow)
+                                    .on_pointer_pressed(
+                                        ctx.callback(|_: PointerEventInfo| Msg::TourNext),
+                                    )
+                                    .content(
+                                        TextBlock::new()
+                                            .text(if step + 1 == TOTAL {
+                                                lang.tr("Finish", "Finalizar")
+                                            } else {
+                                                lang.tr("Next", "Siguiente")
+                                            })
+                                            .font_size(12.5)
+                                            .foreground(Color {
+                                                a: 255,
+                                                r: 18,
+                                                g: 18,
+                                                b: 22,
+                                            })
+                                            .horizontal_alignment(HorizontalAlignment::Center)
+                                            .vertical_alignment(VerticalAlignment::Center),
+                                    ),
+                            )),
+                    )),
             );
 
         Grid::new()
@@ -6523,9 +6551,24 @@ impl Component for RustMixWinUi {
                             .any(|(a, b)| a.id != b.id);
                     if pb_changed || cap_changed {
                         if !new_pb.is_empty() {
+                            self.cached_playback_names = new_pb
+                                .iter()
+                                .map(|d| compact_device_name(&d.name).to_string())
+                                .collect();
+                            self.config
+                                .cached_playback_names
+                                .clone_from(&self.cached_playback_names);
                             self.devices = new_pb;
                         }
+                        self.cached_capture_names = new_cap
+                            .iter()
+                            .map(|d| compact_device_name(&d.name).to_string())
+                            .collect();
+                        self.config
+                            .cached_capture_names
+                            .clone_from(&self.cached_capture_names);
                         self.capture_devices = new_cap;
+                        save_config = true;
                         let live_pb_names: Vec<String> =
                             self.devices.iter().map(|d| d.name.clone()).collect();
                         let live_cap_names: Vec<String> = self
@@ -7155,13 +7198,13 @@ impl Component for RustMixWinUi {
                 if let Some(step) = self.tour_step {
                     self.open_dropdown = None;
                     let next = step + 1;
-                    if next >= 6 {
+                    if next >= 7 {
                         self.tour_step = None;
                         self.page = Page::Mixer;
                     } else {
                         self.tour_step = Some(next);
                         self.page = tour_page_for(next);
-                        if next == 5 {
+                        if next == 6 {
                             self.settings_category = None;
                         }
                     }
@@ -7174,7 +7217,7 @@ impl Component for RustMixWinUi {
                     let prev = step.saturating_sub(1);
                     self.tour_step = Some(prev);
                     self.page = tour_page_for(prev);
-                    if prev == 5 {
+                    if prev == 6 {
                         self.settings_category = None;
                     }
                     self.page_opacity = 1.0;
@@ -8541,14 +8584,14 @@ fn extract_app_icon_ico(_exe_path: &str) -> Option<String> {
 
 fn tour_page_for(step: usize) -> Page {
     match step {
-        0..=2 => Page::Mixer,
-        3 => Page::Channel(ChannelId::Game),
-        4 => Page::Channel(ChannelId::Mic),
+        0..=3 => Page::Mixer,
+        4 => Page::Channel(ChannelId::Game),
+        5 => Page::Channel(ChannelId::Mic),
         _ => Page::Settings,
     }
 }
 
-/// Compute the live full-window spotlight rectangle `(x, y, w, h)` for each Guide step.
+/// Compute the live full-window spotlight rectangle `(x, y, w, h)` for each of the 7 Guide steps.
 fn tour_spotlight_rect(
     step: usize,
     sidebar_w: f64,
@@ -8575,14 +8618,22 @@ fn tour_spotlight_rect(
                 ((win_w - 60.0).max(sidebar_w + 100.0), 18.0, 40.0, 38.0)
             }
         }
-        1 => (
+        1 => {
+            // Set defaults & Discord setup: banner when shown, otherwise channel header row.
+            if has_banner {
+                (sidebar_w + 20.0, 66.0, (content_w - 40.0).max(320.0), 48.0)
+            } else {
+                (sidebar_w + 20.0, 74.0, (content_w - 40.0).max(320.0), 42.0)
+            }
+        }
+        2 => (
             // Master Device label + dropdown trigger (shifts down when defaults banner is visible).
             sidebar_w + pad_x + 6.0,
             132.0 + banner_off,
             (col_w - 12.0).max(120.0),
             54.0,
         ),
-        2 => {
+        3 => {
             // Assigned apps row across Game / Chat / Media / Aux (compact 86px row, full bottom border visible).
             let sh = 110.0;
             let sy = (win_h - 156.0).max(260.0);
@@ -8593,14 +8644,14 @@ fn tour_spotlight_rect(
                 sh,
             )
         }
-        3 => (
+        4 => (
             // Game EQ & Effects card (full rounded bottom border).
             sidebar_w + 22.0,
             74.0,
             (content_w - 44.0).max(320.0),
             354.0_f64.min((win_h - 110.0).max(200.0)),
         ),
-        4 => (
+        5 => (
             // Mic DSP card (includes Strength slider thumb at bottom).
             sidebar_w + 22.0,
             74.0,
@@ -8612,38 +8663,62 @@ fn tour_spotlight_rect(
             sidebar_w + 22.0,
             78.0,
             (content_w - 44.0).max(320.0),
-            290.0_f64.min((win_h - 110.0).max(190.0)),
+            266.0_f64.min((win_h - 110.0).max(190.0)),
         ),
     }
 }
 
-/// Anchor the Guide step card strictly next to the spotlight (`right -> left -> below -> above`).
-fn tour_card_position(
-    sx: f64,
-    sy: f64,
-    sr: f64,
-    sb: f64,
+/// Place the compact horizontal Guide card in open space so ZERO controls are obscured.
+fn tour_card_placement(
+    step: usize,
+    sidebar_w: f64,
     win_w: f64,
     win_h: f64,
-    card_w: f64,
-    est_card_h: f64,
-) -> (f64, f64) {
-    let gap = 16.0;
-    let margin = 16.0;
-    if sr + gap + card_w <= win_w - margin {
-        let cy = (sy + (sb - sy - est_card_h) * 0.5)
-            .clamp(margin, (win_h - est_card_h - margin).max(margin));
-        (sr + gap, cy)
-    } else if sx - gap - card_w >= margin {
-        let cy = (sy + (sb - sy - est_card_h) * 0.5)
-            .clamp(margin, (win_h - est_card_h - margin).max(margin));
-        (sx - gap - card_w, cy)
-    } else if sb + gap + est_card_h <= win_h - margin {
-        let cx = sx.clamp(margin, (win_w - card_w - margin).max(margin));
-        (cx, sb + gap)
-    } else {
-        let cx = sx.clamp(margin, (win_w - card_w - margin).max(margin));
-        (cx, (sy - gap - est_card_h).max(margin))
+    sx: f64,
+    _sy: f64,
+    _sr: f64,
+    sb: f64,
+) -> (f64, f64, f64) {
+    let content_w = (win_w - sidebar_w).max(400.0);
+    let pad = 22.0;
+    match step {
+        // Step 1 (Refresh): sit neatly left of Refresh inside the top header band.
+        0 => {
+            let cw = (content_w - 180.0).clamp(420.0, 680.0);
+            let cx = (sx - 14.0 - cw).max(sidebar_w + pad);
+            (cx, 12.0, cw)
+        }
+        // Step 2 (Set defaults & Discord): docked bottom bar, keeping all 6 columns & faders clear.
+        1 => {
+            let cw = (content_w - pad * 2.0).clamp(480.0, 980.0);
+            let cx = sidebar_w + (content_w - cw) * 0.5;
+            (cx, (win_h - 116.0).max(320.0), cw)
+        }
+        // Step 3 (Master Device): docked bottom bar, keeping Game/Chat/Media/Aux/Mic clear.
+        2 => {
+            let cw = (content_w - pad * 2.0).clamp(480.0, 980.0);
+            let cx = sidebar_w + (content_w - cw) * 0.5;
+            (cx, (win_h - 116.0).max(320.0), cw)
+        }
+        // Step 4 (Assigned apps): docked in the TOP header band, keeping Master & Assigned apps clear.
+        3 => {
+            let cw = (content_w - 200.0).clamp(460.0, 900.0);
+            let cx = (sidebar_w + 150.0).min((win_w - cw - pad).max(sidebar_w + pad));
+            (cx, 10.0, cw)
+        }
+        // Step 5 (EQ) & Step 6 (Mic DSP): docked in the open bottom band below all toggles/sliders.
+        4 | 5 => {
+            let cw = (content_w - pad * 2.0).clamp(480.0, 980.0);
+            let cx = sidebar_w + (content_w - cw) * 0.5;
+            (cx, (win_h - 106.0).max(400.0), cw)
+        }
+        // Step 7 (Settings): directly below the 3 category cards (no wasted empty-space offset).
+        _ => {
+            let cw = (content_w - pad * 2.0).clamp(480.0, 980.0);
+            let cx = sidebar_w + (content_w - cw) * 0.5;
+            let cy = (sb + 16.0).min((win_h - 106.0).max(120.0));
+            (cx, cy, cw)
+        }
     }
 }
 
@@ -8655,16 +8730,17 @@ mod tour_tests {
     fn guide_steps_stay_within_viewport_and_avoid_spotlight_overlap() {
         for &(win_w, win_h) in &[(1280.0, 720.0), (1600.0, 900.0)] {
             for &sidebar_w in &[200.0, 52.0] {
-                for step in 0..6 {
+                for step in 0..7 {
                     let (sx, sy, sw, sh) =
                         tour_spotlight_rect(step, sidebar_w, win_w, win_h, false, 40, false);
                     let sr = (sx + sw).min(win_w);
                     let sb = (sy + sh).min(win_h);
                     assert!(sx >= 0.0 && sy >= 0.0 && sr <= win_w && sb <= win_h);
                     assert!(sw >= 32.0 && sh >= 32.0);
-                    let (cx, cy) = tour_card_position(sx, sy, sr, sb, win_w, win_h, 372.0, 208.0);
-                    assert!(cx >= 16.0 && cx + 372.0 <= win_w - 15.0);
-                    assert!(cy >= 16.0 && cy + 208.0 <= win_h - 15.0);
+                    let (cx, cy, cw) =
+                        tour_card_placement(step, sidebar_w, win_w, win_h, sx, sy, sr, sb);
+                    assert!(cx >= sidebar_w && cx + cw <= win_w + 1.0);
+                    assert!(cy >= 0.0 && cy + 72.0 <= win_h);
                 }
             }
         }
