@@ -344,23 +344,79 @@ impl WinUiConfig {
 
     fn path() -> PathBuf {
         let base = std::env::var_os("APPDATA")
+            .or_else(|| std::env::var_os("LOCALAPPDATA"))
             .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
-            .map_or_else(|| PathBuf::from("."), PathBuf::from);
+            .map_or_else(std::env::temp_dir, PathBuf::from);
         base.join("RustMix").join("winui_config.json")
+    }
+
+    fn legacy_paths() -> Vec<PathBuf> {
+        let primary = Self::path();
+        let mut paths = Vec::new();
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let p = PathBuf::from(local)
+                .join("RustMix")
+                .join("winui_config.json");
+            if p != primary {
+                paths.push(p);
+            }
+        }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+        {
+            let p = dir.join("winui_config.json");
+            if p != primary && !paths.contains(&p) {
+                paths.push(p);
+            }
+        }
+        paths
     }
 
     fn load() -> Self {
         let path = Self::path();
-        let mut cfg = match fs::read_to_string(&path) {
-            Ok(raw) => serde_json::from_str::<Self>(&raw).unwrap_or_else(|err| {
+        let source_raw = fs::read_to_string(&path).ok().or_else(|| {
+            Self::legacy_paths().into_iter().find_map(|legacy| {
+                let raw = fs::read_to_string(&legacy).ok()?;
                 log_line(&format!(
-                    "Config parse failed ({err}); preserving backup and using defaults"
+                    "[config] migrated legacy winui_config from {}",
+                    legacy.display()
+                ));
+                Some(raw)
+            })
+        });
+        let mut cfg = match source_raw {
+            Some(raw) => serde_json::from_str::<Self>(&raw).unwrap_or_else(|err| {
+                log_line(&format!(
+                    "Config parse failed ({err}); preserving backup and rescuing device settings"
                 ));
                 let _ = fs::copy(&path, path.with_extension("json.bak"));
-                Self::default()
+                let mut rescued = Self::default();
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                    if let Some(dm_val) = val.get("device_manager")
+                        && let Ok(dm) = serde_json::from_value::<
+                            device_manager::DeviceManagerState,
+                        >(dm_val.clone())
+                    {
+                        rescued.device_manager = dm;
+                    }
+                    if let Some(sel_val) = val.get("selected_devices")
+                        && let Ok(sel) =
+                            serde_json::from_value::<HashMap<ChannelId, String>>(sel_val.clone())
+                    {
+                        rescued.selected_devices = sel;
+                    }
+                }
+                rescued
             }),
-            Err(_) => Self::default(),
+            None => Self::default(),
         };
+        // Always load/migrate dedicated stable Device Manager file outside install dir so
+        // schema changes in unrelated UI settings can never wipe priorities or exclusions.
+        let dm_path = device_manager::DeviceManagerState::stable_path();
+        let dm_legacy = device_manager::DeviceManagerState::legacy_paths();
+        let embedded = (!cfg.device_manager.is_empty()).then_some(&cfg.device_manager);
+        cfg.device_manager =
+            device_manager::DeviceManagerState::load_with_migration(&dm_path, &dm_legacy, embedded);
         // Clamp legacy high thresholds (e.g. -10 dB) that muted normal speech.
         cfg.mic_page.gate_threshold_db = cfg.mic_page.gate_threshold_db.clamp(-80.0, -20.0);
         cfg.chat_mix_balance = if cfg.chat_mix_balance.is_finite() {
@@ -394,6 +450,7 @@ impl WinUiConfig {
                 let _ = fs::write(&path, &json);
             }
         }
+        let _ = self.device_manager.save_stable();
     }
 
     fn capture_states(&mut self, states: &[ChannelState]) {
@@ -7269,10 +7326,12 @@ impl Component for RustMixWinUi {
                 if on {
                     self.refresh_audio();
                 }
+                self.config.save();
                 save_config = true;
             }
             Msg::ToggleOnlyConnectedDevices(on) => {
                 self.config.device_manager.only_connected_devices = on;
+                self.config.save();
                 save_config = true;
             }
             Msg::SelectDmChannel(ch) => {
@@ -7283,11 +7342,13 @@ impl Component for RustMixWinUi {
             Msg::ExcludeDevice(name) => {
                 self.config.device_manager.exclude_device(&name);
                 self.refresh_audio();
+                self.config.save();
                 save_config = true;
             }
             Msg::RestoreDevice(name) => {
                 self.config.device_manager.restore_device(&name);
                 self.refresh_audio();
+                self.config.save();
                 save_config = true;
             }
             Msg::MoveDevicePriority {
@@ -7299,6 +7360,7 @@ impl Component for RustMixWinUi {
                     .device_manager
                     .nudge_priority(channel, &name, delta);
                 self.apply_device_manager_priority_all_channels();
+                self.config.save();
                 save_config = true;
             }
             Msg::StartDeviceDrag {
@@ -7378,6 +7440,7 @@ impl Component for RustMixWinUi {
                             .device_manager
                             .move_priority_to_target(channel, &drag.name, &target);
                         self.apply_device_manager_priority_all_channels();
+                        self.config.save();
                         save_config = true;
                     }
                 }
@@ -10437,15 +10500,51 @@ impl Application for RustMixApp {
                         if let Ok(mut st) = startup_bg.lock() {
                             st.stage = "Attaching virtual audio devices (5 parallel)...".to_string();
                         }
-                        let pref_out = config_bg
-                            .selected_devices
-                            .get(&ChannelId::Master)
-                            .or_else(|| config_bg.selected_devices.get(&ChannelId::Game))
-                            .map(String::as_str);
-                        let pref_mic = config_bg
-                            .selected_devices
-                            .get(&ChannelId::Mic)
-                            .map(String::as_str);
+                        let live_render_names: Vec<String> = render
+                            .iter()
+                            .filter(|d| !is_virtual_device(&d.name))
+                            .map(|d| d.name.clone())
+                            .collect();
+                        let live_capture_names: Vec<String> = capture
+                            .iter()
+                            .filter(|d| !is_virtual_device(&d.name))
+                            .map(|d| d.name.clone())
+                            .collect();
+                        let dm_out_id = config_bg
+                            .device_manager
+                            .auto_switch_fallback
+                            .then(|| {
+                                config_bg
+                                    .device_manager
+                                    .resolve_best_device(ChannelId::Master, &live_render_names)
+                            })
+                            .flatten()
+                            .and_then(|name| render.iter().find(|d| d.name == name))
+                            .map(|d| d.id.as_str());
+                        let dm_mic_id = config_bg
+                            .device_manager
+                            .auto_switch_fallback
+                            .then(|| {
+                                config_bg
+                                    .device_manager
+                                    .resolve_best_device(ChannelId::Mic, &live_capture_names)
+                            })
+                            .flatten()
+                            .and_then(|name| capture.iter().find(|d| d.name == name))
+                            .map(|d| d.id.as_str());
+                        let pref_out = dm_out_id.or_else(|| {
+                            config_bg
+                                .selected_devices
+                                .get(&ChannelId::Master)
+                                .or_else(|| config_bg.selected_devices.get(&ChannelId::Game))
+                                .map(String::as_str)
+                        });
+                        let pref_mic = dm_mic_id.or_else(|| {
+                            config_bg
+                                .selected_devices
+                                .get(&ChannelId::Mic)
+                                .map(String::as_str)
+                        });
                         let mut initial_controls = BridgeControlsState {
                             chatmix_balance: config_bg.chat_mix_balance.clamp(-1.0, 1.0),
                             ..BridgeControlsState::default()

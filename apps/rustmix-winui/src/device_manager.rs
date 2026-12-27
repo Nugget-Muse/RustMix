@@ -6,6 +6,9 @@
 //! per-channel priority lists, and automatic fallback switching.
 
 use std::collections::HashMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 use rustmix_core::ChannelId;
 use serde::{Deserialize, Serialize};
@@ -229,6 +232,103 @@ pub fn is_virtual_rustmix_device(name: &str) -> bool {
 }
 
 impl DeviceManagerState {
+    /// Stable per-user path outside the installation directory (`%APPDATA%\RustMix\device_manager.json`,
+    /// falling back to `%LOCALAPPDATA%\RustMix\device_manager.json` — never the exe/install dir).
+    pub fn stable_path() -> PathBuf {
+        let base = std::env::var_os("APPDATA")
+            .or_else(|| std::env::var_os("LOCALAPPDATA"))
+            .or_else(|| std::env::var_os("XDG_CONFIG_HOME"))
+            .map_or_else(std::env::temp_dir, PathBuf::from);
+        base.join("RustMix").join("device_manager.json")
+    }
+
+    /// Legacy candidate paths checked during automatic migration on update/restart.
+    pub fn legacy_paths() -> Vec<PathBuf> {
+        let mut paths = Vec::new();
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let p = PathBuf::from(local)
+                .join("RustMix")
+                .join("device_manager.json");
+            if p != Self::stable_path() {
+                paths.push(p);
+            }
+        }
+        if let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+        {
+            let p = dir.join("device_manager.json");
+            if p != Self::stable_path() && !paths.contains(&p) {
+                paths.push(p);
+            }
+        }
+        paths
+    }
+
+    /// Returns `true` when no history, exclusions, or priority lists have been recorded yet.
+    pub fn is_empty(&self) -> bool {
+        self.excluded_devices.is_empty()
+            && self.playback_history.is_empty()
+            && self.capture_history.is_empty()
+            && self.channel_priority.is_empty()
+    }
+
+    /// Atomically write Device Manager state (`tmp` + `sync_all` + `rename`) so crashes or
+    /// installer `taskkill /F` can never truncate or wipe user preferences.
+    pub fn save_to_path(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let json = serde_json::to_string_pretty(self)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        let tmp = path.with_extension("json.tmp");
+        {
+            let mut f = fs::File::create(&tmp)?;
+            f.write_all(json.as_bytes())?;
+            let _ = f.sync_all();
+        }
+        if fs::rename(&tmp, path).is_err() {
+            let _ = fs::write(path, &json);
+            let _ = fs::remove_file(&tmp);
+        }
+        Ok(())
+    }
+
+    /// Save to the stable per-user path outside the installation directory.
+    pub fn save_stable(&self) -> std::io::Result<()> {
+        self.save_to_path(&Self::stable_path())
+    }
+
+    /// Load from `primary`, migrating from `legacy_files` or `embedded_fallback` when missing
+    /// or unreadable, and persisting the migrated state immediately to `primary`.
+    pub fn load_with_migration(
+        primary: &Path,
+        legacy_files: &[PathBuf],
+        embedded_fallback: Option<&Self>,
+    ) -> Self {
+        if let Ok(raw) = fs::read_to_string(primary)
+            && let Ok(parsed) = serde_json::from_str::<Self>(&raw)
+            && !parsed.is_empty()
+        {
+            return parsed;
+        }
+        for legacy in legacy_files {
+            if let Ok(raw) = fs::read_to_string(legacy)
+                && let Ok(parsed) = serde_json::from_str::<Self>(&raw)
+                && !parsed.is_empty()
+            {
+                let _ = parsed.save_to_path(primary);
+                return parsed;
+            }
+        }
+        if let Some(embedded) = embedded_fallback
+            && !embedded.is_empty()
+        {
+            let _ = embedded.save_to_path(primary);
+            return embedded.clone();
+        }
+        Self::default()
+    }
+
     /// Returns `true` if a device is permanently auto-excluded or blocked by the user.
     pub fn is_excluded(&self, name: &str) -> bool {
         if is_virtual_rustmix_device(name) {
@@ -774,5 +874,55 @@ mod tests {
             names_after_nudge,
             vec!["Display A", "Headphones B", "Display C"]
         );
+    }
+
+    #[test]
+    fn persists_and_migrates_across_updates_and_restarts() {
+        let base =
+            std::env::temp_dir().join(format!("rustmix_dm_persist_test_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let primary = base.join("roaming").join("device_manager.json");
+        let legacy = base.join("local").join("device_manager.json");
+
+        // 1. Legacy dev config saved before update -> migrates automatically into primary beta store.
+        let mut original = DeviceManagerState {
+            auto_switch_fallback: false,
+            only_connected_devices: true,
+            ..DeviceManagerState::default()
+        };
+        original.sync_connected_devices(
+            &["Headphones A".to_owned(), "Display B".to_owned()],
+            &["USB Mic".to_owned()],
+        );
+        original.exclude_device("Display B");
+        original.save_to_path(&legacy).expect("save legacy");
+
+        let migrated =
+            DeviceManagerState::load_with_migration(&primary, std::slice::from_ref(&legacy), None);
+        assert!(
+            primary.exists(),
+            "migrated state must be written to primary"
+        );
+        assert!(!migrated.auto_switch_fallback);
+        assert!(migrated.only_connected_devices);
+        assert!(migrated.is_excluded("Display B"));
+
+        // 2. Restart loads straight from primary even if legacy is removed.
+        let _ = fs::remove_file(&legacy);
+        let reloaded = DeviceManagerState::load_with_migration(&primary, &[], None);
+        assert!(!reloaded.auto_switch_fallback);
+        assert!(reloaded.is_excluded("Display B"));
+        assert_eq!(
+            reloaded.priority_entries_for(ChannelId::Master)[0].name,
+            "Headphones A"
+        );
+
+        // 3. Corrupted primary falls back to embedded winui_config copy without wiping data.
+        fs::write(&primary, "{not-valid-json").expect("corrupt primary");
+        let recovered = DeviceManagerState::load_with_migration(&primary, &[], Some(&original));
+        assert!(recovered.is_excluded("Display B"));
+        assert!(!recovered.auto_switch_fallback);
+
+        let _ = fs::remove_dir_all(&base);
     }
 }
