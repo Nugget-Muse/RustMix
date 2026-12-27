@@ -3696,7 +3696,12 @@ impl RustMixWinUi {
         let item_count = items.len();
         let hovered_idx = self.hovered_dropdown_item;
         let has_configure_footer = matches!(id, DropdownId::Device(_));
-        let hover_target_y = hovered_idx.map_or(0.0, |i| {
+        // Same sliding accent-pill behavior as the sidebar: the single orange highlight
+        // follows hover across all options (including Configure…) instead of staying stuck
+        // on the selected item; when not hovering, it glides back to the selected item.
+        // The checkmark tick always stays on the selected item.
+        let active_pill_idx = hovered_idx.or(selected);
+        let pill_target_y = active_pill_idx.map_or(0.0, |i| {
             if has_configure_footer && i >= item_count {
                 // Past the 1px hairline + 1px top + 1px bottom margin onto Configure…
                 (item_count as f64) * row_h + 3.0
@@ -3704,13 +3709,13 @@ impl RustMixWinUi {
                 (i as f64) * row_h
             }
         });
-        let hover_visible = hovered_idx
+        let pill_visible = active_pill_idx
             .is_some_and(|i| i < item_count || (has_configure_footer && i == item_count));
         let hover_pill = Border::new()
             .height(row_h)
             .corner_radius(5.0)
             .background(Color {
-                a: if is_dark { 36 } else { 24 },
+                a: if is_dark { 46 } else { 32 },
                 r: accent.r,
                 g: accent.g,
                 b: accent.b,
@@ -3725,33 +3730,23 @@ impl RustMixWinUi {
             .horizontal_alignment(HorizontalAlignment::Stretch)
             .vertical_alignment(VerticalAlignment::Top)
             .is_hit_test_visible(false)
-            .translation(0.0, hover_target_y)
-            .translation_transition(Duration::from_millis(150))
-            .opacity(if hover_visible { 1.0 } else { 0.0 })
-            .opacity_transition(Duration::from_millis(120));
+            .translation(0.0, pill_target_y)
+            .translation_transition(Duration::from_millis(160))
+            .opacity(if pill_visible { 1.0 } else { 0.0 })
+            .opacity_transition(Duration::from_millis(130));
 
         let mut rows: Vec<View> = Vec::with_capacity(item_count);
         for (idx, label) in items.into_iter().enumerate() {
             let is_sel = selected == Some(idx);
-            let row_bg = if is_sel {
-                Color {
-                    a: if is_dark { 46 } else { 32 },
-                    r: accent.r,
-                    g: accent.g,
-                    b: accent.b,
-                }
-            } else {
-                Color {
+            let row = Border::new()
+                .height(row_h)
+                .corner_radius(5.0)
+                .background(Color {
                     a: 0,
                     r: 0,
                     g: 0,
                     b: 0,
-                }
-            };
-            let row = Border::new()
-                .height(row_h)
-                .corner_radius(5.0)
-                .background(row_bg)
+                })
                 .padding(windows_reactor::Thickness::new(10.0, 0.0, 10.0, 0.0))
                 .pointer_cursor(InputSystemCursorShape::Arrow)
                 .on_pointer_entered(
