@@ -3693,32 +3693,52 @@ impl RustMixWinUi {
             (trigger_top - actual_h - 4.0).max(12.0)
         };
 
-        let mut rows: Vec<View> = Vec::with_capacity(items.len());
+        let item_count = items.len();
+        let hovered_idx = self.hovered_dropdown_item;
+        let has_configure_footer = matches!(id, DropdownId::Device(_));
+        let hover_target_y = hovered_idx.map_or(0.0, |i| {
+            if has_configure_footer && i >= item_count {
+                // Past the 1px hairline + 1px top + 1px bottom margin onto Configure…
+                (item_count as f64) * row_h + 3.0
+            } else {
+                (i as f64) * row_h
+            }
+        });
+        let hover_visible = hovered_idx
+            .is_some_and(|i| i < item_count || (has_configure_footer && i == item_count));
+        let hover_pill = Border::new()
+            .height(row_h)
+            .corner_radius(5.0)
+            .background(Color {
+                a: if is_dark { 36 } else { 24 },
+                r: accent.r,
+                g: accent.g,
+                b: accent.b,
+            })
+            .border_brush(Color {
+                a: if is_dark { 64 } else { 44 },
+                r: accent.r,
+                g: accent.g,
+                b: accent.b,
+            })
+            .border_thickness(1.0)
+            .horizontal_alignment(HorizontalAlignment::Stretch)
+            .vertical_alignment(VerticalAlignment::Top)
+            .is_hit_test_visible(false)
+            .translation(0.0, hover_target_y)
+            .translation_transition(Duration::from_millis(150))
+            .opacity(if hover_visible { 1.0 } else { 0.0 })
+            .opacity_transition(Duration::from_millis(120));
+
+        let mut rows: Vec<View> = Vec::with_capacity(item_count);
         for (idx, label) in items.into_iter().enumerate() {
             let is_sel = selected == Some(idx);
-            let is_hov = self.hovered_dropdown_item == Some(idx);
             let row_bg = if is_sel {
                 Color {
                     a: if is_dark { 46 } else { 32 },
                     r: accent.r,
                     g: accent.g,
                     b: accent.b,
-                }
-            } else if is_hov {
-                if is_dark {
-                    Color {
-                        a: 26,
-                        r: 255,
-                        g: 255,
-                        b: 255,
-                    }
-                } else {
-                    Color {
-                        a: 16,
-                        r: 0,
-                        g: 0,
-                        b: 0,
-                    }
                 }
             } else {
                 Color {
@@ -3767,6 +3787,7 @@ impl RustMixWinUi {
             rows.push(row.into());
         }
         if let DropdownId::Device(ch_id) = id {
+            let configure_idx = item_count;
             rows.push(
                 Rectangle::new()
                     .height(1.0)
@@ -3787,6 +3808,12 @@ impl RustMixWinUi {
                         b: 0,
                     })
                     .pointer_cursor(InputSystemCursorShape::Arrow)
+                    .on_pointer_entered(ctx.callback(move |_: PointerEventInfo| {
+                        Msg::HoverDropdownItem(Some(configure_idx))
+                    }))
+                    .on_pointer_exited(
+                        ctx.callback(|_: PointerEventInfo| Msg::HoverDropdownItem(None)),
+                    )
                     .on_pointer_pressed(ctx.callback(move |_: PointerEventInfo| {
                         Msg::OpenDeviceManagerForChannel(ch_id)
                     }))
@@ -3821,7 +3848,7 @@ impl RustMixWinUi {
             .background(menu_bg)
             .padding(3.0)
             .pointer_cursor(InputSystemCursorShape::Arrow)
-            .content(list)
+            .content(Grid::new().children((hover_pill, list)))
             .margin(windows_reactor::Thickness::new(left, top, 0.0, 0.0))
             .horizontal_alignment(HorizontalAlignment::Left)
             .vertical_alignment(VerticalAlignment::Top);
