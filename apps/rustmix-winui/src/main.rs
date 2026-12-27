@@ -74,11 +74,10 @@ use virtual_bridge::{
 use windows_reactor::{
     App, Application, ApplicationContext, ApplicationView, ApplicationViewContext, Border, Button,
     Canvas, Color, Component, ComponentContext, CornerRadius, Ellipse, FontIcon, Grid, GridLength,
-    HorizontalAlignment, Image, InputSystemCursorShape, Key, Line, LocalSender, Menu, MenuItem,
-    NotifyIcon, Orientation, PointerEventInfo, Rectangle, ScreenPoint, ScrollBarVisibility,
-    ScrollViewer, Slider, StackPanel, SystemBackdrop, TextAlignment, TextBlock, TextBox,
-    TextWrapping, TitleBar, VerticalAlignment, View, ViewContext, WindowTheme,
-    WindowTitleBarHeight, WindowVisuals,
+    HorizontalAlignment, Image, InputSystemCursorShape, Key, Line, LocalSender, Orientation,
+    PointerEventInfo, Rectangle, ScreenPoint, ScrollBarVisibility, ScrollViewer, Slider,
+    StackPanel, SystemBackdrop, TextAlignment, TextBlock, TextBox, TextWrapping, TitleBar,
+    VerticalAlignment, View, ViewContext, WindowTheme, WindowTitleBarHeight, WindowVisuals,
 };
 
 const DEFAULT_ACCENT: [u8; 3] = [245, 148, 66];
@@ -10313,6 +10312,34 @@ impl Component for TrayFlyout {
     }
 }
 
+struct TrayKeepAlive;
+
+impl Component for TrayKeepAlive {
+    type Input = ();
+    type Message = ();
+
+    fn create(_input: &(), _ctx: &ComponentContext<Self>) -> Self {
+        Self
+    }
+
+    fn update(&mut self, _msg: (), _ctx: &ComponentContext<Self>) {}
+
+    fn view(&self, _input: &(), ctx: &mut ViewContext<Self>) -> View {
+        ctx.window_visuals(
+            WindowVisuals::new()
+                .client_size(1.0, 1.0)
+                .initial_position(ScreenPoint::new(-32000, -32000))
+                .minimizable(false)
+                .maximizable(false),
+        );
+        let _ = native_tray::hide_keepalive_window();
+        ctx.window_frame(
+            "RustMixTrayKeepAlive",
+            Grid::new().rows([GridLength::Star(1.0)]),
+        )
+    }
+}
+
 struct RustMixApp {
     shared: Rc<RefCell<SharedAudio>>,
     app_sender: LocalSender<AppMsg>,
@@ -10663,6 +10690,7 @@ impl Application for RustMixApp {
                 });
         }
 
+        let minimize_to_tray = config.minimize_to_tray;
         let start_hidden =
             config.start_in_background || std::env::args().any(|a| a == "--background");
         let shared = Rc::new(RefCell::new(SharedAudio {
@@ -10679,10 +10707,14 @@ impl Application for RustMixApp {
         register_app_poll_timer(context.sender());
 
         if start_hidden {
+            context.show_window("tray_host");
             log_line(&format!(
                 "[startup] config={config_ms} ms; starting minimized in system tray (--background)"
             ));
         } else {
+            if minimize_to_tray {
+                context.show_window("tray_host");
+            }
             context.show_window("main");
             log_line(&format!(
                 "[startup] config={config_ms} ms, show_window_called={} ms (non-blocking)",
@@ -10718,11 +10750,23 @@ impl Application for RustMixApp {
             AppMsg::TrayMenu(key) => {
                 if key == Key::from("restart") {
                     self.flush_config_now();
+                    native_tray::remove();
                     if spawn_restart_self() {
                         context.exit();
+                    } else {
+                        let (accent_rgb, minimize_to_tray, lang) = {
+                            let shared = self.shared.borrow();
+                            (
+                                shared.config.accent_rgb,
+                                shared.config.minimize_to_tray,
+                                shared.config.language,
+                            )
+                        };
+                        native_tray::sync(minimize_to_tray, ensure_accent_ico(accent_rgb), lang);
                     }
                 } else if key == Key::from("quit") {
                     self.flush_config_now();
+                    native_tray::remove();
                     context.exit();
                 }
             }
@@ -10797,12 +10841,13 @@ impl Application for RustMixApp {
             AppMsg::OpenMain => context.show_window("main"),
             AppMsg::Quit => {
                 self.flush_config_now();
+                native_tray::remove();
                 context.exit();
             }
         }
     }
 
-    fn view(&self, _input: &(), context: &ApplicationViewContext<Self>) -> ApplicationView {
+    fn view(&self, _input: &(), _context: &ApplicationViewContext<Self>) -> ApplicationView {
         let (accent_rgb, minimize_to_tray, lang) = {
             let shared = self.shared.borrow();
             (
@@ -10817,25 +10862,11 @@ impl Application for RustMixApp {
             flyout_anchor: self.flyout_anchor,
             rev: self.rev,
         };
-        let mut view = ApplicationView::new()
+        native_tray::sync(minimize_to_tray, ensure_accent_ico(accent_rgb), lang);
+        ApplicationView::new()
+            .window::<TrayKeepAlive>("tray_host", ())
             .window::<RustMixWinUi>("main", win_input.clone())
-            .window::<TrayFlyout>("tray_flyout", win_input);
-
-        if minimize_to_tray && let Some(icon_path) = ensure_accent_ico(accent_rgb) {
-            let menu = Menu::new(
-                [
-                    MenuItem::item("restart", lang.tr("Restart RustMix", "Reiniciar RustMix")),
-                    MenuItem::item("quit", lang.tr("Quit", "Salir")),
-                ],
-                context.callback(AppMsg::TrayMenu),
-            );
-            let icon = NotifyIcon::new(icon_path)
-                .tooltip("RustMix")
-                .on_activate(context.callback(AppMsg::TrayActivate))
-                .menu(menu);
-            view = view.notify_icon("tray", icon);
-        }
-        view
+            .window::<TrayFlyout>("tray_flyout", win_input)
     }
 }
 
@@ -10856,6 +10887,7 @@ const CONFIG_DEBOUNCE_MS: u64 = 350;
 static SHOW_MAIN_REQUESTED: AtomicBool = AtomicBool::new(false);
 static QUIT_REQUESTED: AtomicBool = AtomicBool::new(false);
 static CONFIG_DIRTY: AtomicBool = AtomicBool::new(false);
+static KEEPALIVE_HIDDEN: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     static APP_SENDER: RefCell<Option<LocalSender<AppMsg>>> = const { RefCell::new(None) };
@@ -10874,6 +10906,491 @@ fn clear_config_dirty() {
     CONFIG_DIRTY_AT.with(|slot| {
         *slot.borrow_mut() = None;
     });
+}
+
+#[cfg(target_os = "windows")]
+#[allow(unsafe_code)]
+mod native_tray {
+    use super::{APP_SENDER, AppLanguage, AppMsg, Key, ScreenPoint, log_line};
+    use std::cell::RefCell;
+    use std::ffi::c_void;
+    use std::path::{Path, PathBuf};
+    use std::ptr;
+
+    type Handle = *mut c_void;
+    type Hwnd = *mut c_void;
+    type Hicon = *mut c_void;
+    type Hmenu = *mut c_void;
+    type Hinstance = *mut c_void;
+    type Lresult = isize;
+    type Wparam = usize;
+    type Lparam = isize;
+
+    const WM_NULL: u32 = 0x0000;
+    const WM_CONTEXTMENU: u32 = 0x007B;
+    const WM_USER: u32 = 0x0400;
+    const WM_TRAYICON: u32 = WM_USER + 42;
+    const WM_LBUTTONUP: u32 = 0x0202;
+    const WM_RBUTTONUP: u32 = 0x0205;
+
+    const NIM_ADD: u32 = 0x0000_0000;
+    const NIM_MODIFY: u32 = 0x0000_0001;
+    const NIM_DELETE: u32 = 0x0000_0002;
+    const NIF_MESSAGE: u32 = 0x0000_0001;
+    const NIF_ICON: u32 = 0x0000_0002;
+    const NIF_TIP: u32 = 0x0000_0004;
+    const ICON_ID: u32 = 1;
+
+    const IMAGE_ICON: u32 = 1;
+    const LR_LOADFROMFILE: u32 = 0x0000_0010;
+    const SM_CXSMICON: i32 = 49;
+    const SM_CYSMICON: i32 = 50;
+
+    const MF_STRING: u32 = 0x0000_0000;
+    const TPM_RIGHTBUTTON: u32 = 0x0002;
+    const TPM_BOTTOMALIGN: u32 = 0x0020;
+    const TPM_NONOTIFY: u32 = 0x0080;
+    const TPM_RETURNCMD: u32 = 0x0100;
+
+    const IDM_RESTART: usize = 1001;
+    const IDM_QUIT: usize = 1002;
+
+    const HWND_MESSAGE: Hwnd = (-3isize) as Hwnd;
+    const PREFERRED_APP_MODE_ALLOW_DARK: i32 = 1;
+
+    #[repr(C)]
+    struct Point {
+        x: i32,
+        y: i32,
+    }
+
+    #[repr(C)]
+    struct WndClassExW {
+        cb_size: u32,
+        style: u32,
+        lpfn_wnd_proc: Option<unsafe extern "system" fn(Hwnd, u32, Wparam, Lparam) -> Lresult>,
+        cb_cls_extra: i32,
+        cb_wnd_extra: i32,
+        h_instance: Hinstance,
+        h_icon: Hicon,
+        h_cursor: Handle,
+        hbr_background: Handle,
+        lpsz_menu_name: *const u16,
+        lpsz_class_name: *const u16,
+        h_icon_sm: Hicon,
+    }
+
+    #[repr(C)]
+    struct NotifyIconDataW {
+        cb_size: u32,
+        hwnd: Hwnd,
+        u_id: u32,
+        u_flags: u32,
+        u_callback_message: u32,
+        h_icon: Hicon,
+        sz_tip: [u16; 128],
+        dw_state: u32,
+        dw_state_mask: u32,
+        sz_info: [u16; 256],
+        u_timeout_or_version: u32,
+        sz_info_title: [u16; 64],
+        dw_info_flags: u32,
+        guid_item: [u8; 16],
+        h_balloon_icon: Hicon,
+    }
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleW(module_name: *const u16) -> Hinstance;
+        fn LoadLibraryW(file_name: *const u16) -> Handle;
+        fn GetProcAddress(module: Handle, proc_name: *const u8) -> *const c_void;
+    }
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn FindWindowW(class_name: *const u16, window_name: *const u16) -> Hwnd;
+        fn ShowWindow(hwnd: isize, cmd_show: i32) -> i32;
+        fn GetWindowLongPtrW(hwnd: isize, index: i32) -> isize;
+        fn SetWindowLongPtrW(hwnd: isize, index: i32, new_long: isize) -> isize;
+        fn RegisterClassExW(wc: *const WndClassExW) -> u16;
+        fn CreateWindowExW(
+            ex_style: u32,
+            class_name: *const u16,
+            window_name: *const u16,
+            style: u32,
+            x: i32,
+            y: i32,
+            width: i32,
+            height: i32,
+            parent: Hwnd,
+            menu: Hmenu,
+            instance: Hinstance,
+            param: *mut c_void,
+        ) -> Hwnd;
+        fn DefWindowProcW(hwnd: Hwnd, msg: u32, wparam: Wparam, lparam: Lparam) -> Lresult;
+        fn RegisterWindowMessageW(name: *const u16) -> u32;
+        fn GetSystemMetrics(index: i32) -> i32;
+        fn LoadImageW(
+            instance: isize,
+            name: *const u16,
+            img_type: u32,
+            cx: i32,
+            cy: i32,
+            load: u32,
+        ) -> isize;
+        fn DestroyIcon(icon: Hicon) -> i32;
+        fn GetCursorPos(point: *mut Point) -> i32;
+        fn SetForegroundWindow(hwnd: isize) -> i32;
+        fn PostMessageW(hwnd: Hwnd, msg: u32, wparam: Wparam, lparam: Lparam) -> i32;
+        fn CreatePopupMenu() -> Hmenu;
+        fn AppendMenuW(menu: Hmenu, flags: u32, new_item: usize, text: *const u16) -> i32;
+        fn TrackPopupMenuEx(
+            menu: Hmenu,
+            flags: u32,
+            x: i32,
+            y: i32,
+            hwnd: Hwnd,
+            params: *const c_void,
+        ) -> i32;
+        fn DestroyMenu(menu: Hmenu) -> i32;
+    }
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn Shell_NotifyIconW(message: u32, data: *const NotifyIconDataW) -> i32;
+    }
+
+    struct TrayState {
+        hwnd: Hwnd,
+        hicon: Hicon,
+        icon_path: Option<PathBuf>,
+        added: bool,
+        lang: AppLanguage,
+        taskbar_created_msg: u32,
+        uxtheme_ready: bool,
+        flush_menu_themes: Option<unsafe extern "system" fn()>,
+    }
+
+    thread_local! {
+        static TRAY_STATE: RefCell<TrayState> = RefCell::new(TrayState {
+            hwnd: ptr::null_mut(),
+            hicon: ptr::null_mut(),
+            icon_path: None,
+            added: false,
+            lang: AppLanguage::System,
+            taskbar_created_msg: 0,
+            uxtheme_ready: false,
+            flush_menu_themes: None,
+        });
+    }
+
+    fn wide(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn tip_buf(text: &str) -> [u16; 128] {
+        let mut buf = [0u16; 128];
+        for (slot, unit) in buf.iter_mut().take(127).zip(text.encode_utf16()) {
+            *slot = unit;
+        }
+        buf
+    }
+
+    fn init_dark_menu_theme(state: &mut TrayState) {
+        if state.uxtheme_ready {
+            return;
+        }
+        state.uxtheme_ready = true;
+        unsafe {
+            let dll = wide("uxtheme.dll");
+            let module = LoadLibraryW(dll.as_ptr());
+            if module.is_null() {
+                return;
+            }
+            // Ordinal 135: SetPreferredAppMode(AllowDark = 1)
+            let set_mode = GetProcAddress(module, 135usize as *const u8);
+            if !set_mode.is_null() {
+                let func: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(set_mode);
+                func(PREFERRED_APP_MODE_ALLOW_DARK);
+            }
+            // Ordinal 136: FlushMenuThemes()
+            let flush = GetProcAddress(module, 136usize as *const u8);
+            if !flush.is_null() {
+                let func: unsafe extern "system" fn() = std::mem::transmute(flush);
+                func();
+                state.flush_menu_themes = Some(func);
+            }
+        }
+    }
+
+    fn load_small_icon(path: &Path) -> Hicon {
+        let path_w = wide(&path.to_string_lossy());
+        unsafe {
+            let cx = GetSystemMetrics(SM_CXSMICON).max(16);
+            let cy = GetSystemMetrics(SM_CYSMICON).max(16);
+            LoadImageW(0, path_w.as_ptr(), IMAGE_ICON, cx, cy, LR_LOADFROMFILE) as Hicon
+        }
+    }
+
+    fn make_nid(hwnd: Hwnd, hicon: Hicon) -> NotifyIconDataW {
+        NotifyIconDataW {
+            cb_size: u32::try_from(std::mem::size_of::<NotifyIconDataW>()).unwrap_or(0),
+            hwnd,
+            u_id: ICON_ID,
+            u_flags: NIF_MESSAGE | NIF_ICON | NIF_TIP,
+            u_callback_message: WM_TRAYICON,
+            h_icon: hicon,
+            sz_tip: tip_buf("RustMix"),
+            dw_state: 0,
+            dw_state_mask: 0,
+            sz_info: [0; 256],
+            u_timeout_or_version: 0,
+            sz_info_title: [0; 64],
+            dw_info_flags: 0,
+            guid_item: [0; 16],
+            h_balloon_icon: ptr::null_mut(),
+        }
+    }
+
+    fn ensure_hwnd(state: &mut TrayState) -> bool {
+        if !state.hwnd.is_null() {
+            return true;
+        }
+        init_dark_menu_theme(state);
+        unsafe {
+            let class_name = wide("RustMixNativeTrayHost");
+            let instance = GetModuleHandleW(ptr::null());
+            let wc = WndClassExW {
+                cb_size: u32::try_from(std::mem::size_of::<WndClassExW>()).unwrap_or(0),
+                style: 0,
+                lpfn_wnd_proc: Some(tray_wnd_proc),
+                cb_cls_extra: 0,
+                cb_wnd_extra: 0,
+                h_instance: instance,
+                h_icon: ptr::null_mut(),
+                h_cursor: ptr::null_mut(),
+                hbr_background: ptr::null_mut(),
+                lpsz_menu_name: ptr::null(),
+                lpsz_class_name: class_name.as_ptr(),
+                h_icon_sm: ptr::null_mut(),
+            };
+            let _ = RegisterClassExW(&wc);
+            let hwnd = CreateWindowExW(
+                0,
+                class_name.as_ptr(),
+                ptr::null(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                HWND_MESSAGE,
+                ptr::null_mut(),
+                instance,
+                ptr::null_mut(),
+            );
+            if hwnd.is_null() {
+                log_line("native_tray: failed to create message-only window");
+                return false;
+            }
+            let tb = wide("TaskbarCreated");
+            state.taskbar_created_msg = RegisterWindowMessageW(tb.as_ptr());
+            state.hwnd = hwnd;
+        }
+        true
+    }
+
+    fn show_context_menu(hwnd: Hwnd) {
+        let (lang, flush) = TRAY_STATE.with(|cell| {
+            let st = cell.borrow();
+            (st.lang, st.flush_menu_themes)
+        });
+        unsafe {
+            if let Some(flush_fn) = flush {
+                flush_fn();
+            }
+            let menu = CreatePopupMenu();
+            if menu.is_null() {
+                return;
+            }
+            let restart_text = wide(lang.tr("Restart RustMix", "Reiniciar RustMix"));
+            let quit_text = wide(lang.tr("Quit", "Salir"));
+            AppendMenuW(menu, MF_STRING, IDM_RESTART, restart_text.as_ptr());
+            AppendMenuW(menu, MF_STRING, IDM_QUIT, quit_text.as_ptr());
+
+            let mut pt = Point { x: 0, y: 0 };
+            GetCursorPos(&mut pt);
+            SetForegroundWindow(hwnd as isize);
+            let cmd = TrackPopupMenuEx(
+                menu,
+                TPM_RIGHTBUTTON | TPM_NONOTIFY | TPM_RETURNCMD | TPM_BOTTOMALIGN,
+                pt.x,
+                pt.y,
+                hwnd,
+                ptr::null(),
+            );
+            PostMessageW(hwnd, WM_NULL, 0, 0);
+            DestroyMenu(menu);
+
+            let key = match usize::try_from(cmd).ok() {
+                Some(IDM_RESTART) => Some("restart"),
+                Some(IDM_QUIT) => Some("quit"),
+                _ => None,
+            };
+            if let Some(key) = key {
+                APP_SENDER.with(|slot| {
+                    if let Some(tx) = slot.borrow().as_ref() {
+                        let _ = tx.send(AppMsg::TrayMenu(Key::from(key)));
+                    }
+                });
+            }
+        }
+    }
+
+    unsafe extern "system" fn tray_wnd_proc(
+        hwnd: Hwnd,
+        msg: u32,
+        wparam: Wparam,
+        lparam: Lparam,
+    ) -> Lresult {
+        let is_taskbar_created = TRAY_STATE.with(|cell| {
+            cell.try_borrow()
+                .is_ok_and(|st| st.taskbar_created_msg != 0 && msg == st.taskbar_created_msg)
+        });
+        if is_taskbar_created {
+            TRAY_STATE.with(|cell| {
+                let st = cell.borrow();
+                if st.added && !st.hicon.is_null() {
+                    let nid = make_nid(st.hwnd, st.hicon);
+                    unsafe {
+                        let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+                    }
+                }
+            });
+            return 0;
+        }
+        if msg == WM_TRAYICON {
+            let event = u32::try_from(lparam & 0xFFFF).unwrap_or(0);
+            match event {
+                WM_LBUTTONUP => {
+                    let mut pt = Point { x: 0, y: 0 };
+                    unsafe {
+                        GetCursorPos(&mut pt);
+                    }
+                    APP_SENDER.with(|slot| {
+                        if let Some(tx) = slot.borrow().as_ref() {
+                            let _ = tx.send(AppMsg::TrayActivate(ScreenPoint::new(pt.x, pt.y)));
+                        }
+                    });
+                    return 0;
+                }
+                WM_RBUTTONUP | WM_CONTEXTMENU => {
+                    show_context_menu(hwnd);
+                    return 0;
+                }
+                _ => {}
+            }
+        }
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    pub fn sync(enabled: bool, icon_path: Option<String>, lang: AppLanguage) {
+        TRAY_STATE.with(|cell| {
+            let mut st = cell.borrow_mut();
+            st.lang = lang;
+            if !enabled {
+                if st.added && !st.hwnd.is_null() {
+                    let nid = make_nid(st.hwnd, st.hicon);
+                    unsafe {
+                        let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+                    }
+                    st.added = false;
+                }
+                return;
+            }
+            let Some(path) = icon_path.map(PathBuf::from) else {
+                return;
+            };
+            if !ensure_hwnd(&mut st) {
+                return;
+            }
+            let path_changed = st.icon_path.as_ref() != Some(&path);
+            if path_changed {
+                let new_icon = load_small_icon(&path);
+                if !new_icon.is_null() {
+                    if !st.hicon.is_null() {
+                        unsafe {
+                            let _ = DestroyIcon(st.hicon);
+                        }
+                    }
+                    st.hicon = new_icon;
+                    st.icon_path = Some(path);
+                }
+            }
+            if st.hicon.is_null() {
+                return;
+            }
+            let nid = make_nid(st.hwnd, st.hicon);
+            if !st.added {
+                unsafe {
+                    if Shell_NotifyIconW(NIM_ADD, &nid) != 0 {
+                        st.added = true;
+                    }
+                }
+            } else if path_changed {
+                unsafe {
+                    let _ = Shell_NotifyIconW(NIM_MODIFY, &nid);
+                }
+            }
+        });
+    }
+
+    pub fn hide_keepalive_window() -> bool {
+        const GWL_EXSTYLE: i32 = -20;
+        const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+        const WS_EX_APPWINDOW: isize = 0x0004_0000;
+        const SW_HIDE: i32 = 0;
+
+        let title = wide("RustMixTrayKeepAlive");
+        unsafe {
+            let hwnd = FindWindowW(ptr::null(), title.as_ptr());
+            if !hwnd.is_null() {
+                let raw = hwnd as isize;
+                let ex = GetWindowLongPtrW(raw, GWL_EXSTYLE);
+                let patched = (ex | WS_EX_TOOLWINDOW) & !WS_EX_APPWINDOW;
+                if patched != ex {
+                    let _ = SetWindowLongPtrW(raw, GWL_EXSTYLE, patched);
+                }
+                let _ = ShowWindow(raw, SW_HIDE);
+                return true;
+            }
+        }
+        false
+    }
+
+    pub fn remove() {
+        TRAY_STATE.with(|cell| {
+            let mut st = cell.borrow_mut();
+            if st.added && !st.hwnd.is_null() {
+                let nid = make_nid(st.hwnd, st.hicon);
+                unsafe {
+                    let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+                }
+                st.added = false;
+            }
+        });
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod native_tray {
+    use super::AppLanguage;
+
+    pub fn sync(_enabled: bool, _icon_path: Option<String>, _lang: AppLanguage) {}
+    pub fn hide_keepalive_window() -> bool {
+        true
+    }
+    pub fn remove() {}
 }
 
 fn spawn_restart_self() -> bool {
@@ -11023,6 +11540,9 @@ fn register_app_poll_timer(sender: LocalSender<AppMsg>) {
         _id_event: usize,
         _time: u32,
     ) {
+        if !KEEPALIVE_HIDDEN.load(Ordering::Acquire) && native_tray::hide_keepalive_window() {
+            KEEPALIVE_HIDDEN.store(true, Ordering::Release);
+        }
         if SHOW_MAIN_REQUESTED.swap(false, Ordering::AcqRel) {
             APP_SENDER.with(|slot| {
                 if let Some(tx) = slot.borrow().as_ref() {
