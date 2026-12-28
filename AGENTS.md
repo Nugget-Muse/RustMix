@@ -102,9 +102,13 @@ Rules for AI agents (and humans) working on RustMix. Read this file,
 
 ## License
 
-- RustMix is licensed under the **PolyForm Noncommercial License
-  1.0.0** (see `LICENSE`).
+- RustMix is licensed under **GPL-3.0-only** (GNU General Public
+  License v3.0 only; see `LICENSE`). It is OSI-approved open source:
+  anyone may use, modify, and redistribute or sell it under
+  GPL-3.0-only without close-sourcing it.
 - Respect the license in all contributions and documentation:
-  noncommercial use only, keep license notices intact, and do not
-  relicense or add code whose license is incompatible. Third-party
-  components are listed in `THIRD_PARTY_NOTICES.md`.
+  keep license notices intact, and do not relicense or add code
+  whose license is incompatible with GPL-3.0-only. Do not alter
+  third-party licenses (such as `usbip-win2`'s BSD 2-Clause
+  license); third-party components are listed in
+  `THIRD_PARTY_NOTICES.md`.
