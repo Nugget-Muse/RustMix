@@ -17,9 +17,12 @@ Rules for AI agents (and humans) working on RustMix. Read this file,
 
 ## Tech stack: WinUI 3, pure Rust
 
-- The UI is WinUI 3 written in **pure Rust** (via the `windows`
-  crate / WinRT projections). No C#, no XAML app layer, no Electron,
-  no web UI.
+- The packaged WinUI 3 frontend is `apps/rustmix-winui`, written in
+  **pure Rust** using `windows-reactor` (not a direct `windows` crate
+  dependency). No C#, no XAML app layer, no Electron, no web UI.
+  The workspace also contains the legacy `egui`/`eframe` frontend at
+  `apps/rustmix`; direct `windows` crate bindings live in low-level
+  crates such as `crates/rustmix-audio`.
 - Do not introduce another UI framework or a non-Rust application
   layer without explicit approval from Nynele.
 - Audio code must respect the existing WASAPI/virtual-bridge
@@ -63,6 +66,12 @@ Rules for AI agents (and humans) working on RustMix. Read this file,
 - When running the app in development mode for testing or review,
   **leave the app open** when you finish, so Nynele can inspect
   the result. Do not close/kill the dev app unless asked.
+- Because `apps/rustmix-winui` enforces a single-instance guard
+  (see `apps/rustmix-winui/src/main.rs`) that signals the existing
+  process and exits the new one, ask for permission before
+  closing/restarting an existing instance to test a later build
+  (do not restart without permission), then leave the new instance
+  open for inspection.
 - Before opening a PR, run the relevant checks and report results
   honestly (e.g. `cargo fmt`, `cargo clippy`, `cargo test`), or
   state clearly why a check is N/A.
