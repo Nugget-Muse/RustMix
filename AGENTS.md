@@ -6,9 +6,15 @@ Rules for AI agents (and humans) working on RustMix. Read this file,
 ## Project
 
 - RustMix is a lightweight, native Windows audio mixer written in Rust.
-  It routes every app to its own channel — Game, Chat, Media, Mic and
-  Aux — with per-channel volume, EQ, presets and ChatMix, without
-  the bloat.
+  It routes apps across Game, Chat, Media, Mic, and Aux channels with
+  volume, mute, presets, and ChatMix, without the bloat.
+  - **Phase 1 (WASAPI session mixer, no virtual driver):** volume,
+    mute, and endpoint routing only; no per-channel EQ in normal
+    shared-mode output (`ISimpleAudioVolume`; see `docs/architecture.md`).
+  - **Phase 2 (`usbip-win2` virtual-audio bridge):** live per-channel
+    EQ/DSP runs in `apps/rustmix/src/virtual_bridge.rs` on playback
+    virtual channels (`Game`, `Chat`, `Media`, `Aux`). Never claim
+    output EQ applies outside the virtual-bridge path.
 - Keep it lightweight and native. Prefer fixing root causes over
   workarounds, and keep changes small, focused, and verifiable.
 - Be honest about scope and limitations in issues, PRs, and release
@@ -41,7 +47,14 @@ Rules for AI agents (and humans) working on RustMix. Read this file,
 - Every piece of work is tracked in **both Linear and GitHub**,
   and the two issues are **linked to each other** (cross-reference
   the Linear issue and the GitHub issue in both places).
-- Keep both sides in sync: when one changes, update the other.
+- Keep both sides in sync: when one changes, update the other. If an
+  update is interrupted and the two trackers diverge, reconcile both
+  sides (or record the mismatch and block closeout until they match)
+  before proceeding or closing the work.
+- **Security exception:** never create public GitHub issues or
+  cross-linked Linear issues for security vulnerabilities. Keep
+  vulnerability reports strictly in GitHub Private Vulnerability
+  Reporting per `SECURITY.md`.
 - Every issue must have:
   - **Labels** (type/area, e.g. bug, enhancement, ui, audio, docs),
   - a **status** (e.g. triage, in progress, in review, done),
@@ -65,13 +78,13 @@ Rules for AI agents (and humans) working on RustMix. Read this file,
 
 - When running the app in development mode for testing or review,
   **leave the app open** when you finish, so Nynele can inspect
-  the result. Do not close/kill the dev app unless asked.
-- Because `apps/rustmix-winui` enforces a single-instance guard
-  (see `apps/rustmix-winui/src/main.rs`) that signals the existing
-  process and exits the new one, ask for permission before
-  closing/restarting an existing instance to test a later build
-  (do not restart without permission), then leave the new instance
-  open for inspection.
+  the result. Do not close/kill the dev app unless asked—**except**
+  when testing a later build: because `apps/rustmix-winui` enforces
+  a single-instance guard (`apps/rustmix-winui/src/main.rs:10925-10940`,
+  `11023-11031`) that signals the existing process and exits the new
+  one, you have **standing permission** to stop the previous dev
+  instance without asking, launch the new build, and leave the new
+  instance open for inspection.
 - Before opening a PR, run the relevant checks and report results
   honestly (e.g. `cargo fmt`, `cargo clippy`, `cargo test`), or
   state clearly why a check is N/A.
